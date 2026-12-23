@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A crosshair ("aim") over a remote-like pad: original artwork for this app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#00000000" android:strokeColor="#FF4DD0C4" android:strokeWidth="5"
+        android:pathData="M54,54m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0" />
+    <path android:fillColor="#00000000" android:strokeColor="#FF4DD0C4" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M54,26v12M54,70v12M26,54h12M70,54h12" />
+    <path android:fillColor="#FFFFB74D"
+        android:pathData="M54,54m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+</vector>

@@ -67,6 +67,13 @@ that have no Bluetooth.
 **Other**
 
 - Light and dark theme, following the system by default.
+- Optionally stays in front of the lock screen: a remote that was open when the phone locked
+  works without unlocking it. The other screens, editing and the clipboard still ask for the
+  unlock.
+- For hosts that miss short key presses: per host, every key press can be made to last a set
+  time, with the connection kept awake between keys (Devices → ⋮ → Typing).
+- Pairing as a plain HID device with hosts that refuse a phone otherwise, a PlayStation 5
+  for one, on a rooted phone: see [Connect as HID](#connect-as-hid).
 - No Internet permission: what you type goes to the connected host and nowhere else.
 
 ## Requirements
@@ -134,6 +141,60 @@ Swedish, Finnish, Icelandic, Estonian, Latvian, Lithuanian, Polish, Czech, Slova
 Hungarian, Romanian, Croatian, Slovenian, Greek, Turkish (Q and F), Hebrew, Arabic, Persian,
 Georgian, Armenian, Azerbaijani, Thai and the Japanese keyboard (Latin letters).
 
+## Connect as HID
+
+Some hosts read the list of services a device offers over Bluetooth before they pair with
+it, and refuse a phone: next to the keyboard it offers audio, calls, phone book, file
+transfer and GATT. A PlayStation 5 does, and says "the accessory is not supported".
+
+Such a host takes the phone while keyboard and mouse are the only thing it offers, and a
+pairing made like that keeps working after the other services are back. So the app can
+switch them off for the time of pairing: **Devices → Connect as HID**. The screen lists five
+steps, each with its button; a step that cannot be taken yet is greyed out.
+
+1. **Root access.** Sui or Shizuku asks whether the app may use root. What the app runs with
+   it can be read there before answering.
+2. **Other services off.** The app switches off everything but keyboard and mouse, restarts
+   Bluetooth and waits until the phone answers again.
+3. **Phone visible.** The system asks whether other devices may see the phone.
+4. **Pairing on the host.** In the host's Bluetooth settings you choose the phone. On a
+   PlayStation 5: Settings → Accessories → General → Bluetooth Accessories.
+5. **Services back on.** Once the host has stayed connected for five seconds the app
+   switches everything back on, restarts Bluetooth again and reconnects, by itself.
+
+If the host and the phone were paired before, remove that pairing on both first: a host the
+phone already knows is turned away while this is going on, and the screen says so.
+
+The phone is not left in that state. The services also come back when you leave the screen,
+when the app has been out of sight for a minute, when no host has paired in ten minutes,
+and, should the app get closed half way, the next time it is opened. A restart of the phone
+puts everything back too: nothing is written for good.
+
+From then on the host is one like any other. A PlayStation 5 gets a shortest key press of
+60 ms with the connection kept awake from the start: without that it misses short presses.
+
+This needs **root**. The services are switched through the Bluetooth stack's own system
+properties (`bluetooth.profile.*.enabled`, there since Android 13, and
+`bluetooth.gatt.over_bredr.enabled`), which only root may set. The app gets root in the way
+the phone is set up for it:
+
+- [Sui](https://github.com/RikkaApps/Sui), a module for KernelSU and Magisk, or
+  [Shizuku](https://shizuku.rikka.app/) started with root. They give root to an app as a
+  whole, not for single commands, and word their question themselves. Shizuku started over
+  adb is not enough.
+- Otherwise the root manager's `su`, if the app is allowed to use it (in KernelSU:
+  Superuser).
+
+Either way root runs one small helper of the app (`root/RootService.kt`) that can list and
+set Bluetooth properties and switch Bluetooth off and on, and nothing else. For rooting a
+phone in the first place, <https://awesome-android-root.xyz/> collects guides.
+
+Tried with one phone (HONOR Magic V5, Android 16, KernelSU with Sui) and one PlayStation 5,
+in December 2026. The `su` route has been tried less than the one through Sui: its helper
+only from a root shell. Other hosts that refuse a phone for the same reason may work the
+same way; they have not been tried. The mouse is announced as well and the console's log
+shows a second device for it, but where the console makes use of a mouse has not been found.
+
 ## Permissions
 
 | Permission | Why |
@@ -143,6 +204,11 @@ Georgian, Armenian, Azerbaijani, Thai and the Japanese keyboard (Latin letters).
 | Notifications, foreground service | Keeping the connection while the app is in the background. |
 | Infrared | Sending IR codes. |
 
+Root access is not an Android permission: Sui, Shizuku or the root manager ask in their own
+dialogs. For Shizuku the app declares what its library brings along: Shizuku's permission
+(`moe.shizuku.manager.permission.API_V23`, which means nothing on a phone without Shizuku)
+and a provider through which Shizuku reaches the app; other apps cannot call it.
+
 ## Building
 
 You need JDK 21 and the Android SDK with platform 37.2 and build tools 37. Point the build
@@ -151,6 +217,14 @@ at the SDK with `ANDROID_HOME` or with `sdk.dir=...` in `local.properties`.
 ```sh
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testDebugUnitTest    # unit tests
+```
+
+Android does not install a build over one that was signed with another key. To try a build
+next to the installed app, give it its own application ID; only one of the two can be the
+phone's Bluetooth keyboard at a time:
+
+```sh
+./gradlew :app:assembleDebug -Pbtaim.idSuffix=.test
 ```
 
 A signed release is made by `build.sh`. It asks for the keystore password, runs the tests,
@@ -180,7 +254,8 @@ python3 tools/gen_keymaps.py
 app/src/main/java/io/stateoftheart/btaim/
     MainActivity.kt, App.kt, Runner.kt   screens' entry point, start-up, running button actions
     data/    layouts, hosts and settings, and their storage as JSON files
-    hid/     Bluetooth HID device, key codes, host keyboard layouts, typing
+    hid/     Bluetooth HID device, key codes, host keyboard layouts, typing, key timing
+    root/    root access through Sui, Shizuku or su, and the helper that runs as root
     ir/      infrared protocols and file formats
     ui/      screens, layout editor, touchpad gestures, theme
 app/src/test/                            unit tests
@@ -197,6 +272,11 @@ build.sh                                 signed release build
   may sit on other keys.
 - With one "next layout" hotkey the app cannot see the host's actual layout; if you change it
   on the host yourself, correct the app with the chip next to the typing field.
+- A PlayStation 5 pairs with the phone only on a rooted phone, see
+  [Connect as HID](#connect-as-hid). Without root the console says the accessory is not
+  supported, and an app cannot change that.
+- Staying in front of the lock screen is up to the phone's system. Some manufacturers put it
+  behind a permission of their own (Xiaomi: "Show on Lock screen" in the app's permissions).
 
 ## License
 

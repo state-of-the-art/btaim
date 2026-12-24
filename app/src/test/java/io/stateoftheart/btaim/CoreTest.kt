@@ -150,4 +150,38 @@ class CoreTest {
             assertTrue(l.controls.all { l.fits(it) })   // nothing overlaps or leaves the grid
         }
     }
+
+    /** Walks a HID report descriptor: the report ids it declares, and the usage of each top-level collection. */
+    private fun describe(d: ByteArray): Pair<List<Int>, List<Int>> {
+        val ids = mutableListOf<Int>()
+        val tops = mutableListOf<Int>()
+        var i = 0
+        var depth = 0
+        var page = 0
+        var usage = 0
+        while (i < d.size) {
+            val head = d[i].toInt() and 0xFF
+            val size = intArrayOf(0, 1, 2, 4)[head and 3]
+            var value = 0
+            for (k in 0 until size) value = value or ((d[i + 1 + k].toInt() and 0xFF) shl (8 * k))
+            when (head and 0xFC) {
+                0x04 -> page = value
+                0x08 -> usage = value
+                0x84 -> ids += value
+                0xA0 -> { if (depth == 0) tops += (page shl 16) or usage; depth++ }
+                0xC0 -> depth--
+            }
+            i += 1 + size
+        }
+        assertEquals("the items fill the descriptor exactly", d.size, i)
+        assertEquals("every collection is closed", 0, depth)
+        return ids to tops
+    }
+
+    @Test fun whatHostsAreTold() {
+        // Generic Desktop keyboard, Generic Desktop mouse, Consumer control: one report each.
+        val (ids, tops) = describe(Keys.DESCRIPTOR)
+        assertEquals(listOf(Keys.ID_KEYBOARD, Keys.ID_MOUSE, Keys.ID_CONSUMER), ids)
+        assertEquals(listOf(0x10006, 0x10002, 0xC0001), tops)
+    }
 }

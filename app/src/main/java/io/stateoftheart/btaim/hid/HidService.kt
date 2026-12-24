@@ -71,7 +71,7 @@ class HidService : Service() {
 
     private fun quit() {
         Hid.disconnect()
-        Hid.stop()
+        Hid.park()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

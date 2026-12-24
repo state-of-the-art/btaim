@@ -142,7 +142,7 @@ object Store {
             // Keep a name the user (or an earlier connection) gave us if the stack reports none now.
             val keep = if (name.isBlank() || name == address) old?.name ?: address else name
             // Everything else the user set up for this host (typing options) stays.
-            val host = old ?: KnownDevice(address, keep, keymaps = firstKeymaps(list, phoneLocales()))
+            val host = old ?: KnownDevice(address, keep, keymaps = firstKeymaps(list, phoneLocales())).withKnownTiming()
             listOf(host.copy(name = keep, lastUsed = now)) + list.filter { it.address != address }
         }
         writeDevices()

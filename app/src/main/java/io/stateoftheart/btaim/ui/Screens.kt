@@ -73,10 +73,12 @@ import io.stateoftheart.btaim.hid.Conn
 import io.stateoftheart.btaim.hid.Hid
 import io.stateoftheart.btaim.hid.Keymaps
 import io.stateoftheart.btaim.hid.Keys
+import io.stateoftheart.btaim.hid.SoloPairing
 import io.stateoftheart.btaim.ir.Ir
 import io.stateoftheart.btaim.statusText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 private fun Page(title: String, back: () -> Unit, actions: @Composable () -> Unit = {}, snackbar: SnackbarHostState? = null, content: @Composable () -> Unit) {
@@ -110,6 +112,9 @@ fun DevicesScreen(back: () -> Unit) {
     var typingFor by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<Int?>(null) }
+    val solo by SoloPairing.state.collectAsState()
+    // Open at once when a pairing is under way or was cut short: there is something to finish.
+    var console by remember { mutableStateOf(SoloPairing.state.value != SoloPairing.State.Idle) }
     val discoverable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
     Page("Devices", back) {
@@ -120,6 +125,16 @@ fun DevicesScreen(back: () -> Unit) {
         Header("Add a new host")
         Choice(Icons.Search, "Search nearby", "Pick the host from the devices that are visible right now.", state.registered) { adding = ADD_BY_SEARCH }
         Choice(Icons.Edit, "Connect by address", "For a host that stays hidden from searches, like some TVs and media boxes.", state.registered) { adding = ADD_BY_ADDRESS }
+        Choice(
+            Icons.Keyboard, "Connect as HID",
+            when (val pairing = solo) {
+                SoloPairing.State.Idle -> "Useful for PlayStation 5 or other hosts expecting a simple device without profiles/GATT. Needs root."
+                is SoloPairing.State.Failed ->
+                    if (pairing.servicesOff) "The phone's other Bluetooth services are still off. Tap to switch them back on." else "The last pairing has ended. Tap to see how."
+                else -> "A pairing is under way. Tap to see it."
+            },
+            true,
+        ) { console = true }
         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Or start on the other device: make this phone visible, then add “${Hid.localName()}” in its Bluetooth settings.",
@@ -179,6 +194,7 @@ fun DevicesScreen(back: () -> Unit) {
         TypingDialog(d, connected = state.conn == Conn.CONNECTED && state.device?.address == d.address) { typingFor = null }
     }
     adding?.let { tab -> AddHostDialog(tab) { adding = null } }
+    if (console) ConsolePairingDialog { console = false }
 }
 
 /** One of the ways to add a host: a card with what it does and when to use it. */
@@ -203,6 +219,9 @@ private val HOTKEY_PRESETS = listOf(
     Combo(0, 0x39), Combo(Keys.SHIFT, 0x39), Combo(Keys.ALT or Keys.SHIFT, 0x1E), Combo(Keys.ALT or Keys.SHIFT, 0x1F),
     Combo(Keys.CTRL or Keys.SHIFT, 0x1E), Combo(Keys.CTRL or Keys.SHIFT, 0x1F),
 )
+
+private const val PRESS_STEP = 10
+private const val PRESS_MAX = 200
 
 /**
  * How text gets typed on one host: which keyboard layouts the host has, and whether (and how)
@@ -276,6 +295,24 @@ private fun TypingDialog(d: KnownDevice, connected: Boolean, close: () -> Unit) 
                             "tap “Host: …” next to the typing field to correct the app.\n\n" +
                             "The layouts are the standard PC ones. Where a system has its own version of a layout " +
                             "(macOS often does), rarely used symbols may sit on other keys."
+                    )
+
+                    Header("Key timing")
+                    Text(if (d.pressMs == 0) "Shortest key press: as short as it comes" else "Shortest key press: ${d.pressMs} ms")
+                    Slider(
+                        d.pressMs.coerceAtMost(PRESS_MAX).toFloat(),
+                        { v -> set { it.copy(pressMs = (v / PRESS_STEP).roundToInt() * PRESS_STEP) } },
+                        valueRange = 0f..PRESS_MAX.toFloat(),
+                        steps = PRESS_MAX / PRESS_STEP - 1,
+                    )
+                    SwitchRow("Keep the connection awake", d.keepAwake) { v -> set { it.copy(keepAwake = v) } }
+                    Hint(
+                        "Some hosts look at the keyboard only now and then, and miss a key that goes down and up between two looks: " +
+                            "a short tap does nothing, a long one works. Make the shortest press longer until typed text arrives whole; " +
+                            "typing gets slower by as much. Too long, and the host starts repeating the key.\n\n" +
+                            "With a shortest press set, the app keeps the connection awake while keys are in use. " +
+                            "After a few seconds without keys the connection goes to sleep, and the first key then takes a quarter of a second longer. " +
+                            "Kept awake all the time, it has no such delay; that takes more battery while this host is connected and the app is on screen."
                     )
                 }
             }
@@ -456,6 +493,12 @@ fun SettingsScreen(back: () -> Unit) {
         SwitchRow("Vibrate on button press", s.haptics) { v -> Store.updateSettings { it.copy(haptics = v) } }
         SwitchRow("Keep the screen on", s.keepScreenOn) { v -> Store.updateSettings { it.copy(keepScreenOn = v) } }
         SwitchRow("Reconnect to the last host on start", s.autoConnect) { v -> Store.updateSettings { it.copy(autoConnect = v) } }
+        SwitchRow("Stay in front of the lock screen", s.showWhenLocked) { v -> Store.updateSettings { it.copy(showWhenLocked = v) } }
+        Hint(
+            "A remote that was open when the phone locked is there again as soon as the screen turns on, " +
+                "and works without unlocking, for anyone holding the phone. " +
+                "Other screens, editing and pasting still ask for the unlock."
+        )
 
         Header("Infrared")
         Hint(

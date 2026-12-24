@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.util.Log
 import io.stateoftheart.btaim.data.Combo
 import io.stateoftheart.btaim.data.KnownDevice
+import io.stateoftheart.btaim.App
 import io.stateoftheart.btaim.data.Store
 import io.stateoftheart.btaim.data.firstKeymaps
 import io.stateoftheart.btaim.data.isEmpty
@@ -82,6 +83,9 @@ object Hid {
     private var receiverRegistered = false
     private var autoConnectDone = false
 
+    /** While set, the phone calls no host by itself when Bluetooth comes up: it is waiting for a new one. See [SoloPairing]. */
+    @Volatile var waitForHost = false
+
     /** The last try to register the keyboard ended without it (as opposed to: is still under way). */
     @Volatile private var refused = false
 
@@ -89,6 +93,9 @@ object Hid {
     private val keyHolds = LinkedHashMap<String, Pair<Int, List<Int>>>()
     private val buttonHolds = LinkedHashMap<String, Int>()
     private val layout = LayoutTracker()
+    /** Sends the keyboard's reports, with the timing the connected host is set to. */
+    private val pacer = Pacer(SystemClock::elapsedRealtime, ::sendKeyboardReport, ::timing)
+    private var awake: Job? = null
 
     private val _hostLayout = MutableStateFlow(0)
 
@@ -122,7 +129,8 @@ object Hid {
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
-                BluetoothAdapter.STATE_ON -> start()
+                // Not after the keyboard was stopped for good: this receiver lives as long as the app's process does.
+                BluetoothAdapter.STATE_ON -> if (!parked) start()
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
                     stop()
                     _state.update { it.copy(btOn = false) }
@@ -131,12 +139,23 @@ object Hid {
         }
     }
 
-    /** The outcome of a pairing started by [open]. */
+    /** Hosts that went through pairing since [watchPairings], whoever started it. */
+    private val pairings: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Starts noting which hosts pair with the phone from now on. */
+    fun watchPairings() = pairings.clear()
+
+    /** True for a host that has paired since [watchPairings]: also one the phone knew before and that paired anew. */
+    fun pairedAnew(address: String): Boolean = address in pairings
+
+    /** The outcome of a pairing started by [open]; and for [pairedAnew], every pairing there is. */
     private val bondReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val dev = deviceOf(i) ?: return
+            val bond = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
+            if (bond == BluetoothDevice.BOND_BONDING || bond == BluetoothDevice.BOND_BONDED) pairings.add(dev.address)
             if (dev.address != bonding?.address) return
-            when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
+            when (bond) {
                 BluetoothDevice.BOND_BONDED -> {
                     bonding = null
                     bondTimeout?.cancel()
@@ -166,7 +185,20 @@ object Hid {
         else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
 
     /** Registers the HID service with the Bluetooth stack. Safe to call repeatedly. */
+    /**
+     * The keyboard was stopped for good, by the notification's button or for want of use. Bluetooth
+     * switching on again does not bring it back then; [start] does, which the app calls when opened.
+     */
+    private var parked = false
+
+    /** Stops the keyboard until the app is opened again. */
+    fun park() {
+        parked = true
+        stop()
+    }
+
     fun start() {
+        parked = false
         val a = adapter
         if (a == null) {
             _state.update { it.copy(supported = false) }
@@ -207,6 +239,7 @@ object Hid {
         pending = null
         bonding = null
         bondTimeout?.cancel()
+        awake?.cancel()
         _state.update { it.copy(registered = false, conn = Conn.DISCONNECTED, pairing = false) }
     }
 
@@ -217,7 +250,7 @@ object Hid {
         if (!registered) return
         connected.firstOrNull()?.let { onConnection(it, BluetoothProfile.STATE_CONNECTED); return }
         val s = Store.settings.value
-        if (!autoConnectDone && s.autoConnect && s.lastDevice.isNotEmpty() && current == null) {
+        if (!waitForHost && !autoConnectDone && s.autoConnect && s.lastDevice.isNotEmpty() && current == null) {
             autoConnectDone = true
             connect(s.lastDevice)
         }
@@ -236,6 +269,9 @@ object Hid {
                 Store.rememberDevice(info.address, info.name)
                 if (bonding?.address == dev.address) { bonding = null; bondTimeout?.cancel() }
                 _state.update { it.copy(device = info, conn = Conn.CONNECTED, pairing = false, message = null) }
+                awake?.cancel()
+                pacer.reset()
+                awake = scope.launch { pacer.keepAwake() }
                 enqueue {
                     keyHolds.clear(); buttonHolds.clear()
                     layout.reset(); _hostLayout.value = 0
@@ -248,7 +284,7 @@ object Hid {
             BluetoothProfile.STATE_DISCONNECTING -> if (switching(dev)) Unit else _state.update { it.copy(device = info, conn = Conn.DISCONNECTING) }
             else -> {
                 val wasConnecting = _state.value.conn == Conn.CONNECTING && _state.value.device?.address == dev.address
-                if (current?.address == dev.address) current = null
+                if (current?.address == dev.address) { current = null; awake?.cancel() }
                 val next = pending
                 if (next != null && next.address != dev.address) {
                     pending = null
@@ -280,6 +316,14 @@ object Hid {
         else adapter?.bondedDevices.orEmpty().filter(::canBeHost)
             .map { DeviceInfo(it.address, runCatching { it.name }.getOrNull() ?: it.address) }
     }.getOrDefault(emptyList())
+
+    /** The addresses of everything paired with the phone. */
+    fun bondedAddresses(): Set<String> = runCatching {
+        if (!hasPermission()) emptySet() else adapter?.bondedDevices.orEmpty().map { it.address }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** One of BluetoothAdapter's STATE_ values. */
+    fun adapterState(): Int = runCatching { adapter?.state }.getOrNull() ?: BluetoothAdapter.STATE_OFF
 
     /** Leaves out what is obviously an accessory: BLE-only gadgets, pens, watches, headphones. */
     internal fun canBeHost(d: BluetoothDevice, known: BluetoothClass? = null): Boolean {
@@ -389,19 +433,29 @@ object Hid {
         done.await()
     }
 
+    /** Mouse and media key reports. Keyboard reports go through [sendKeyboard]. */
     private fun send(id: Int, data: ByteArray) {
         val dev = current ?: return
-        transport?.send(dev, id, data)
+        if (transport?.send(dev, id, data) == true) pacer.traffic()
     }
 
-    private fun sendKeyboard() {
+    private fun sendKeyboardReport(report: ByteArray): Boolean {
+        val dev = current ?: return false
+        return transport?.send(dev, Keys.ID_KEYBOARD, report) ?: false
+    }
+
+    /** The key timing the connected host is set to. Kept awake all the time only while the app is on screen. */
+    private fun timing(): Pacer.Timing? = host()?.let { Pacer.Timing(it.pressMs, it.keepAwake && App.visible.value) }
+
+    /** Sends the keys held now, with the timing the host needs: see [Pacer]. */
+    private suspend fun sendKeyboard() {
         var mods = 0
         val keys = LinkedHashSet<Int>()
         for ((m, k) in keyHolds.values) { mods = mods or m; keys.addAll(k) }
         val r = ByteArray(8)
         r[0] = mods.toByte()
         keys.take(6).forEachIndexed { i, k -> r[2 + i] = k.toByte() }
-        send(Keys.ID_KEYBOARD, r)
+        pacer.send(r)
     }
 
     private fun sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int) {

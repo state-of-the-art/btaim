@@ -177,6 +177,17 @@ data class KnownDevice(
     val toggle: Combo = Combo(Keys.ALT or Keys.SHIFT),
     /** In the order the host's own switching goes through them; the first is assumed on connect. */
     val keymaps: List<HostKeymap> = emptyList(),
+    /**
+     * Every state of the keyboard (a key down, the key up again) lasts at least this long, in ms.
+     * For hosts that look at the keyboard now and then instead of following every report: they
+     * miss a key that goes down and up between two looks. 0 sends keys as fast as they come.
+     */
+    val pressMs: Int = 0,
+    /**
+     * While this host is connected and the app is on screen, the keyboard repeats its state a few
+     * times a second, so the host has no pause in which to slow the connection down.
+     */
+    val keepAwake: Boolean = false,
     // Written by 0.2, which knew two layouts. Read once, see [upgraded].
     val toLatin: Combo? = null,
     val toCyrillic: Combo? = null,
@@ -190,6 +201,13 @@ data class KnownDevice(
         toLatin = null, toCyrillic = null,
     )
 }
+
+/** The shortest key press a PlayStation 5 takes every key with, together with [KnownDevice.keepAwake]. Found by trying, December 2026. */
+const val CONSOLE_PRESS_MS = 60
+
+/** A host seen for the first time gets the key timing its kind is known to need, going by its name. */
+fun KnownDevice.withKnownTiming(): KnownDevice =
+    if (name.startsWith("PlayStation 5")) copy(pressMs = CONSOLE_PRESS_MS, keepAwake = true) else this
 
 /** The hotkey suggested for the layout at [index] of a host: Alt+Shift+1, +2... as Windows offers them. */
 fun defaultHotkey(index: Int): Combo = if (index in 0..8) Combo(Keys.ALT or Keys.SHIFT, 0x1E + index) else Combo()
@@ -219,6 +237,8 @@ data class Settings(
     val theme: String = THEME_SYSTEM,
     /** The typing field hides what is typed and asks the keyboard not to suggest or learn words. */
     val passwordMode: Boolean = false,
+    /** The remote stays in front of the lock screen, usable without unlocking the phone. */
+    val showWhenLocked: Boolean = false,
 )
 
 const val THEME_SYSTEM = "system"

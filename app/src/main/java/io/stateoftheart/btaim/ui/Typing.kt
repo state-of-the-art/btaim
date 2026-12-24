@@ -2,6 +2,7 @@ package io.stateoftheart.btaim.ui
 
 import android.content.ClipboardManager
 import android.view.KeyEvent
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -72,6 +73,7 @@ private const val PASTE_UNASKED = 200
 @Composable
 fun TypingBar(state: HidState, settings: Settings, say: (String) -> Unit) {
     val ctx = LocalContext.current
+    val activity = LocalActivity.current
     var field by remember { mutableStateOf(TextFieldValue("")) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -105,11 +107,14 @@ fun TypingBar(state: HidState, settings: Settings, say: (String) -> Unit) {
                 TextButton({ Hid.tapKey(0, usage) }, Modifier.defaultMinSize(minWidth = 44.dp), contentPadding = tight) { Text(name) }
             }
             IconButton({
-                val text = clipboardText(ctx)
-                when {
-                    text.isEmpty() -> say("The clipboard has no text")
-                    text.length <= PASTE_UNASKED && '\n' !in text && '\r' !in text -> Hid.type(text, secret = secret)
-                    else -> confirm = text
+                // The phone keeps its clipboard to itself while it is locked.
+                activity.whenUnlocked {
+                    val text = clipboardText(ctx)
+                    when {
+                        text.isEmpty() -> say("The clipboard has no text")
+                        text.length <= PASTE_UNASKED && '\n' !in text && '\r' !in text -> Hid.type(text, secret = secret)
+                        else -> confirm = text
+                    }
                 }
             }) { Icon(Icons.Paste, "Paste the clipboard on the host", tint = MaterialTheme.colorScheme.primary) }
             Spacer(Modifier.weight(1f))

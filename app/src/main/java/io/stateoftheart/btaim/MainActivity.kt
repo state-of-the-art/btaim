@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -62,6 +63,7 @@ import io.stateoftheart.btaim.hid.Conn
 import io.stateoftheart.btaim.hid.Hid
 import io.stateoftheart.btaim.hid.HidService
 import io.stateoftheart.btaim.hid.HidState
+import io.stateoftheart.btaim.hid.SoloPairing
 import io.stateoftheart.btaim.ui.BtaimTheme
 import io.stateoftheart.btaim.ui.DevicesScreen
 import io.stateoftheart.btaim.ui.EditorScreen
@@ -72,6 +74,7 @@ import io.stateoftheart.btaim.ui.SendTextDialog
 import io.stateoftheart.btaim.ui.SettingsScreen
 import io.stateoftheart.btaim.ui.TypingBar
 import io.stateoftheart.btaim.ui.TypingProgress
+import io.stateoftheart.btaim.ui.whenUnlocked
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -146,14 +149,21 @@ fun AppRoot(askPermissions: () -> Unit) {
     val view = LocalView.current
     SideEffect { view.keepScreenOn = settings.keepScreenOn }
     BackHandler(screen != Screen.MAIN) { screen = Screen.MAIN }
-    val edit: (String) -> Unit = { editId = it; screen = Screen.EDITOR }
+    // In front of the lock screen there is only the remote itself. The other screens stay behind
+    // the lock, and going to them from the remote asks for the unlock first.
+    val activity = LocalActivity.current
+    val overLock = settings.showWhenLocked && screen == Screen.MAIN
+    LaunchedEffect(overLock) { activity?.setShowWhenLocked(overLock) }
+    val edit: (String) -> Unit = { id -> activity.whenUnlocked { editId = id; screen = Screen.EDITOR } }
     val home = { screen = Screen.MAIN }
+    // A pairing that left the phone's other Bluetooth services off is not to be forgotten: its screen is under Devices.
+    LaunchedEffect(Unit) { if (SoloPairing.state.value != SoloPairing.State.Idle) screen = Screen.DEVICES }
     val shared by App.shared.collectAsState()
     // Shared text is typed from the main screen, where the connection and the progress show.
     LaunchedEffect(shared) { if (shared != null) screen = Screen.MAIN }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (screen) {
-            Screen.MAIN -> MainScreen({ screen = it }, edit, askPermissions)
+            Screen.MAIN -> MainScreen({ target -> activity.whenUnlocked { screen = target } }, edit, askPermissions)
             Screen.EDITOR -> EditorScreen(editId, home)
             Screen.DEVICES -> DevicesScreen(home)
             Screen.LAYOUTS -> LayoutsScreen(home, edit)
